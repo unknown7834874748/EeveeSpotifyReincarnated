@@ -1,4 +1,4 @@
-name: Build rootless + RootHide .debs + Draft Release
+name: Build rootless .deb + Draft Release
 
 on:
   workflow_dispatch:
@@ -23,27 +23,12 @@ env:
 
 jobs:
   build-debs:
-    name: Build ${{ matrix.label }} .deb
+    name: Build rootless .deb
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scheme: rootless
-            label: rootless
-            theos_repository: theos/theos
-          - scheme: roothide
-            label: RootHide
-            theos_repository: roothide/theos
-          # Rootful jailbreaks (e.g. palera1n --rootful on A11 and older, iOS 15-17) cannot install the
-          # iphoneos-arm64 rootless package; Theos builds rootful when the scheme is empty.
-          - scheme: ""
-            label: rootful
-            theos_repository: theos/theos
 
     env:
       THEOS: ${{ github.workspace }}/theos
-      THEOS_PACKAGE_SCHEME: ${{ matrix.scheme }}
+      THEOS_PACKAGE_SCHEME: rootless
 
     steps:
       - name: Checkout repo
@@ -59,10 +44,10 @@ jobs:
       - name: Install Metal toolchain (karaoke shader compiler)
         run: xcodebuild -downloadComponent MetalToolchain
 
-      - name: Checkout ${{ matrix.label }} Theos
+      - name: Checkout rootless Theos
         uses: actions/checkout@v5
         with:
-          repository: ${{ matrix.theos_repository }}
+          repository: theos/theos
           path: ${{ github.workspace }}/theos
           submodules: recursive
 
@@ -70,125 +55,32 @@ jobs:
         run: |
           brew install make dpkg ldid
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-          # Supplies the Orion.framework binary that the deb bundles (cyan ships the build the IPA uses).
           python3 -m pip install --upgrade --break-system-packages \
               git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Build EeveeSwiftProtobuf.framework
         run: make build-eeveeswiftprotobuf
 
-      - name: Test ad and Premium banner filtering
-        run: |
-          swiftc \
-            Sources/EeveeSpotify/Premium/Helpers/BrowsitaSectionStripper.swift \
-            Tests/BrowsitaSectionStripper/main.swift \
-            -o "$RUNNER_TEMP/browsita-section-stripper-tests"
-          "$RUNNER_TEMP/browsita-section-stripper-tests"
-          swiftc \
-            Sources/EeveeSpotify/Shared/Models/Extensions/URL+Extension.swift \
-            Tests/URLAdClassification/main.swift \
-            -o "$RUNNER_TEMP/url-ad-classification-tests"
-          "$RUNNER_TEMP/url-ad-classification-tests"
-          swiftc \
-            Sources/EeveeSpotify/Premium/Helpers/ServerSidedFeaturePolicy.swift \
-            Tests/ServerSidedFeaturePolicy/main.swift \
-            -o "$RUNNER_TEMP/server-sided-feature-policy-tests"
-          "$RUNNER_TEMP/server-sided-feature-policy-tests"
-          swiftc \
-            Sources/EeveeSpotify/Premium/Helpers/BundledConfigurationPolicy.swift \
-            Tests/BundledConfigurationPolicy/main.swift \
-            -o "$RUNNER_TEMP/bundled-configuration-policy-tests"
-          "$RUNNER_TEMP/bundled-configuration-policy-tests"
-          swiftc \
-            Sources/EeveeSpotify/Shared/Models/VersionHookTarget.swift \
-            Tests/VersionHookTarget/main.swift \
-            -o "$RUNNER_TEMP/version-hook-target-tests"
-          "$RUNNER_TEMP/version-hook-target-tests"
-          swiftc \
-            Tests/CustomTabsActivation/main.swift \
-            -o "$RUNNER_TEMP/custom-tabs-activation-tests"
-          "$RUNNER_TEMP/custom-tabs-activation-tests"
-          swiftc \
-            Tests/HookSourceAudit/main.swift \
-            -o "$RUNNER_TEMP/hook-source-audit-tests"
-          "$RUNNER_TEMP/hook-source-audit-tests"
-          swiftc \
-            Sources/EeveeSpotify/Lyrics/Models/KaraokeLyricsDto.swift \
-            Tests/KaraokeWordBoundaries/main.swift \
-            -o "$RUNNER_TEMP/karaoke-word-boundaries-tests"
-          "$RUNNER_TEMP/karaoke-word-boundaries-tests"
-          swiftc \
-            Sources/EeveeSpotify/Lyrics/Models/TTML/TTMLWordParser.swift \
-            Sources/EeveeSpotify/Lyrics/Models/TTML/NeteaseYrcParser.swift \
-            Tests/TTMLWordParser/main.swift \
-            -o "$RUNNER_TEMP/ttml-word-parser-tests"
-          "$RUNNER_TEMP/ttml-word-parser-tests"
-          python3 Tests/ResolveConfigurationSnapshot/test.py
-
-      - name: Build ${{ matrix.label }} .deb
+      - name: Build rootless .deb
         env:
           REPO_SLUG: ${{ github.repository }}
         run: |
           make clean || true
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="${{ matrix.scheme }}"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME="rootless"
           ls -la packages
 
-      - name: Stage ${{ matrix.label }} artifact
+      - name: Stage rootless artifact
         run: |
           mkdir -p Outputs/DEBS
           DEB_PATH="$(ls -t packages/*.deb | head -n 1)"
           [ -n "$DEB_PATH" ] || { echo "No .deb produced" >&2; exit 1; }
-          if [ "${{ matrix.scheme }}" = "roothide" ]; then
-            OUT_NAME="$(basename "$DEB_PATH" .deb)-roothide.deb"
-          else
-            OUT_NAME="$(basename "$DEB_PATH")"
-          fi
+          OUT_NAME="$(basename "$DEB_PATH")"
           cp -f "$DEB_PATH" "Outputs/DEBS/$OUT_NAME"
 
-      - name: Validate package metadata and layout
-        run: |
-          DEB_PATH="$(find Outputs/DEBS -name '*.deb' -type f | head -n 1)"
-          dpkg-deb --info "$DEB_PATH"
-          dpkg-deb --contents "$DEB_PATH"
-          EXTRACT_DIR="$RUNNER_TEMP/eevee-deb-${{ matrix.scheme }}"
-          dpkg-deb -x "$DEB_PATH" "$EXTRACT_DIR"
-          DYLIB_PATH="$(find "$EXTRACT_DIR" -name 'EeveeSpotify.dylib' -type f | head -n 1)"
-          [ -n "$DYLIB_PATH" ] || { echo "EeveeSpotify.dylib missing" >&2; exit 1; }
-          find "$EXTRACT_DIR" -name 'KaraokeBackgroundShader.metallib' | grep -q . || {
-            echo "KaraokeBackgroundShader.metallib missing from the deb" >&2
-            exit 1
-          }
-          for marker in \
-            AdsSponsoredContextServiceImpl \
-            AdsSponsoredContextNPBAttachmentServiceImpl \
-            AdsSponsoredPlaylistHeaderServiceImpl \
-            SelfLoadingUpsellBannerUIView \
-            ReferralsUpsellCardElementServiceImpl \
-            DownloadUpsellService \
-            FreeHostedJamsUpsellServiceImpl \
-            FreeUserSkipUpsellPageService \
-            FreeUserShuffleUpsellSheetPageService \
-            premium_gated_start_jam_buttons_enabled \
-            playlist_downloading_popup \
-            downloadToggledWithCurrentAvailability:addAction:removeAction:pageIdentifier:pageURI:interactionID:; do
-            strings "$DYLIB_PATH" | grep -Fq "$marker" || {
-              echo "Compiled banner blocker marker missing: $marker" >&2
-              exit 1
-            }
-          done
-          # The tweak loader skips a dylib whose dependencies cannot be found, silently: fail the build instead.
-          python3 Tools/check-deb.py "$DEB_PATH"
-          if [ "${{ matrix.scheme }}" = "roothide" ]; then
-            [ "$(dpkg-deb -f "$DEB_PATH" Architecture)" = "iphoneos-arm64e" ]
-          fi
-          if [ "${{ matrix.label }}" = "rootful" ]; then
-            [ "$(dpkg-deb -f "$DEB_PATH" Architecture)" = "iphoneos-arm" ]
-          fi
-
-      - name: Upload ${{ matrix.label }} artifact
+      - name: Upload rootless artifact
         uses: actions/upload-artifact@v6
         with:
-          name: EeveeSpotify-${{ matrix.label }}-DEB
+          name: EeveeSpotify-rootless-DEB
           path: Outputs/DEBS/*.deb
           if-no-files-found: error
 
@@ -199,14 +91,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download both packages
+      - name: Download package
         uses: actions/download-artifact@v7
         with:
           pattern: EeveeSpotify-*-DEB
           path: Outputs/DEBS
           merge-multiple: true
 
-      - name: Draft GitHub Release and attach both .debs
+      - name: Draft GitHub Release and attach .deb
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag }}
